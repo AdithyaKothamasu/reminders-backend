@@ -59,19 +59,4 @@ export default defineSchema({
         .index("by_user_list", ["userId", "listId"])
         .index("by_user_due", ["userId", "dueAt"])
         .index("by_client_id", ["clientId"]),
-
-    // Scheduled notification jobs
-    scheduledNotifications: defineTable({
-        reminderId: v.id("reminders"),
-        userId: v.id("users"),
-        scheduledFor: v.number(),
-        status: v.union(
-            v.literal("pending"),
-            v.literal("sent"),
-            v.literal("cancelled")
-        ),
-        createdAt: v.number(),
-    })
-        .index("by_reminder", ["reminderId"])
-        .index("by_status_time", ["status", "scheduledFor"]),
 });

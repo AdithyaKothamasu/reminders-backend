@@ -24,41 +24,6 @@ const reminderFields = {
     isDeleted: v.optional(v.boolean()),
 };
 
-// Helper to manage notification
-async function updateSchedule(ctx: any, reminder: any) {
-    const shouldNotify =
-        reminder.dueAt &&
-        reminder.dueAt > Date.now() &&
-        !reminder.isCompleted &&
-        !reminder.isDeleted;
-
-    const existing = await ctx.db
-        .query("scheduledNotifications")
-        .withIndex("by_reminder", (q: any) => q.eq("reminderId", reminder._id))
-        .first();
-
-    if (shouldNotify) {
-        if (!existing) {
-            await ctx.db.insert("scheduledNotifications", {
-                reminderId: reminder._id,
-                userId: reminder.userId,
-                scheduledFor: reminder.dueAt,
-                status: "pending",
-                createdAt: Date.now()
-            });
-        } else if (existing.status !== "pending" || existing.scheduledFor !== reminder.dueAt) {
-            await ctx.db.patch(existing._id, {
-                status: "pending",
-                scheduledFor: reminder.dueAt
-            });
-        }
-    } else {
-        if (existing && existing.status === "pending") {
-            await ctx.db.patch(existing._id, { status: "cancelled" });
-        }
-    }
-}
-
 export const create = mutation({
     args: { ...reminderFields },
     handler: async (ctx, args) => {
@@ -82,9 +47,6 @@ export const create = mutation({
             isDeleted: false,
             createdAt: Date.now(),
         });
-
-        // Schedule notification
-        await updateSchedule(ctx, { _id: id, userId, ...args, isDeleted: false });
 
         return id;
     },
@@ -111,11 +73,6 @@ export const update = mutation({
         const { id, ...updates } = args;
         await ctx.db.patch(id, updates);
 
-        // Update notification
-        // We mix existing fields with updates to check status
-        const merged = { ...existing, ...updates };
-        await updateSchedule(ctx, merged);
-
         return id;
     },
 });
@@ -135,10 +92,6 @@ export const deleteReminder = mutation({
             isDeleted: true,
             updatedAt: Date.now()
         });
-
-        // Cancel notification
-        const merged = { ...existing, isDeleted: true };
-        await updateSchedule(ctx, merged);
     },
 });
 
