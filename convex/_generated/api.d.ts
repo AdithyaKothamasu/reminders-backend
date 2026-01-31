@@ -12,6 +12,7 @@ import type * as ResendOTP from "../ResendOTP.js";
 import type * as auth from "../auth.js";
 import type * as http from "../http.js";
 import type * as lists from "../lists.js";
+import type * as recurrence from "../recurrence.js";
 import type * as reminders from "../reminders.js";
 
 import type {
@@ -25,6 +26,7 @@ declare const fullApi: ApiFromModules<{
   auth: typeof auth;
   http: typeof http;
   lists: typeof lists;
+  recurrence: typeof recurrence;
   reminders: typeof reminders;
 }>;
 

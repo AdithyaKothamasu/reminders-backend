@@ -1,6 +1,7 @@
 import { mutation, query } from "./_generated/server";
 import { v } from "convex/values";
 import { auth } from "./auth";
+import { recurrenceValidator, calculateNextOccurrence, isRecurrenceComplete } from "./recurrence";
 
 // Shared validation fields
 const reminderFields = {
@@ -9,8 +10,7 @@ const reminderFields = {
     listId: v.optional(v.id("lists")),
     dueAt: v.optional(v.number()),
     timezone: v.string(), // e.g. "Asia/Kolkata"
-    isRecurring: v.boolean(),
-    recurrenceRule: v.optional(v.string()),
+    recurrence: v.optional(recurrenceValidator),
     priority: v.union(
         v.literal("low"),
         v.literal("medium"),
@@ -130,5 +130,153 @@ export const getByList = query({
             .query("reminders")
             .withIndex("by_user_list", (q) => q.eq("userId", userId).eq("listId", args.listId))
             .collect();
+    },
+});
+
+/**
+ * Complete a recurring reminder - event-driven recurrence handling
+ * If the reminder has a recurrence config, calculates next occurrence
+ * and either reschedules or marks as complete if end condition is met
+ */
+export const completeRecurring = mutation({
+    args: { id: v.id("reminders") },
+    handler: async (ctx, args) => {
+        const userId = await auth.getUserId(ctx);
+        if (!userId) throw new Error("Unauthorized");
+
+        const reminder = await ctx.db.get(args.id);
+        if (!reminder) throw new Error("Reminder not found");
+        if (reminder.userId !== userId) throw new Error("Unauthorized");
+
+        const now = Date.now();
+
+        // If not recurring, just mark as complete
+        if (!reminder.recurrence) {
+            await ctx.db.patch(args.id, {
+                isCompleted: true,
+                completedAt: now,
+                updatedAt: now,
+            });
+            return { status: "completed", nextDueAt: null };
+        }
+
+        const recurrence = reminder.recurrence;
+        const currentDueAt = reminder.dueAt ?? now;
+
+        // Increment completed count
+        const newCompletedCount = (recurrence.completedCount ?? 0) + 1;
+        const updatedRecurrence = {
+            ...recurrence,
+            completedCount: newCompletedCount,
+        };
+
+        // Check if recurrence has ended
+        if (isRecurrenceComplete(updatedRecurrence, currentDueAt)) {
+            // Mark as complete, remove recurrence
+            await ctx.db.patch(args.id, {
+                isCompleted: true,
+                completedAt: now,
+                recurrence: undefined,
+                updatedAt: now,
+            });
+            return { status: "recurrence_ended", nextDueAt: null };
+        }
+
+        // Calculate next occurrence
+        const nextDueAt = calculateNextOccurrence(updatedRecurrence, currentDueAt, reminder.timezone);
+
+        if (!nextDueAt) {
+            // End condition met during calculation
+            await ctx.db.patch(args.id, {
+                isCompleted: true,
+                completedAt: now,
+                recurrence: undefined,
+                updatedAt: now,
+            });
+            return { status: "recurrence_ended", nextDueAt: null };
+        }
+
+        // Reschedule for next occurrence
+        await ctx.db.patch(args.id, {
+            dueAt: nextDueAt,
+            isCompleted: false,
+            completedAt: undefined,
+            recurrence: updatedRecurrence,
+            updatedAt: now,
+        });
+
+        return { status: "rescheduled", nextDueAt };
+    },
+});
+
+/**
+ * Set recurrence on an existing reminder
+ */
+export const setRecurrence = mutation({
+    args: {
+        id: v.id("reminders"),
+        recurrence: v.optional(recurrenceValidator),
+    },
+    handler: async (ctx, args) => {
+        const userId = await auth.getUserId(ctx);
+        if (!userId) throw new Error("Unauthorized");
+
+        const reminder = await ctx.db.get(args.id);
+        if (!reminder) throw new Error("Reminder not found");
+        if (reminder.userId !== userId) throw new Error("Unauthorized");
+
+        await ctx.db.patch(args.id, {
+            recurrence: args.recurrence,
+            updatedAt: Date.now(),
+        });
+
+        return args.id;
+    },
+});
+
+/**
+ * Migration: Remove deprecated isRecurring/recurrenceRule fields
+ * Run this once to clean up old data, then remove from schema
+ */
+export const migrateRemoveOldRecurrenceFields = mutation({
+    args: {},
+    handler: async (ctx) => {
+        const userId = await auth.getUserId(ctx);
+        if (!userId) throw new Error("Unauthorized");
+
+        const reminders = await ctx.db
+            .query("reminders")
+            .withIndex("by_user", (q) => q.eq("userId", userId))
+            .collect();
+
+        let migrated = 0;
+        for (const reminder of reminders) {
+            // Check if has old fields (using type assertion since schema now allows them)
+            const r = reminder as typeof reminder & {
+                isRecurring?: boolean;
+                recurrenceRule?: string;
+            };
+
+            if (r.isRecurring !== undefined || r.recurrenceRule !== undefined) {
+                // Convert old isRecurring to new recurrence format if needed
+                let newRecurrence = r.recurrence;
+                if (r.isRecurring && !newRecurrence) {
+                    newRecurrence = {
+                        pattern: "daily" as const,
+                        endType: "never" as const,
+                    };
+                }
+
+                await ctx.db.patch(reminder._id, {
+                    isRecurring: undefined,
+                    recurrenceRule: undefined,
+                    recurrence: newRecurrence,
+                    updatedAt: Date.now(),
+                });
+                migrated++;
+            }
+        }
+
+        return { migrated, total: reminders.length };
     },
 });

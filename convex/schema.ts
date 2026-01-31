@@ -31,9 +31,50 @@ export default defineSchema({
         dueAt: v.optional(v.number()),        // Unix timestamp
         timezone: v.string(),                  // IANA timezone
 
-        // Recurrence
-        isRecurring: v.boolean(),
-        recurrenceRule: v.optional(v.string()), // RRULE format
+        // Recurrence Configuration
+        recurrence: v.optional(v.object({
+            // Pattern type for easy UI binding
+            pattern: v.union(
+                v.literal("daily"),
+                v.literal("weekdays"),      // Mon-Fri
+                v.literal("weekly"),
+                v.literal("biweekly"),
+                v.literal("monthly"),
+                v.literal("yearly"),
+                v.literal("custom")
+            ),
+
+            // For custom patterns
+            interval: v.optional(v.number()),           // Every N...
+            intervalUnit: v.optional(v.union(
+                v.literal("day"),
+                v.literal("week"),
+                v.literal("month"),
+                v.literal("year")
+            )),
+
+            // Day selection (for weekly/custom patterns)
+            daysOfWeek: v.optional(v.array(v.number())), // 0=Sun, 1=Mon, ..., 6=Sat
+
+            // Monthly options
+            dayOfMonth: v.optional(v.number()),          // 1-31, or -1 for last day
+            weekOfMonth: v.optional(v.number()),         // 1-5, or -1 for last
+
+            // End conditions
+            endType: v.union(
+                v.literal("never"),
+                v.literal("date"),
+                v.literal("count")
+            ),
+            endDate: v.optional(v.number()),             // Unix timestamp
+            endCount: v.optional(v.number()),            // After N occurrences
+            completedCount: v.optional(v.number()),      // Track completed occurrences
+        })),
+
+        // DEPRECATED: Old recurrence fields (for backward compatibility with existing data)
+        // TODO: Run migration to remove these after cleanup
+        isRecurring: v.optional(v.boolean()),
+        recurrenceRule: v.optional(v.string()),
 
         // Priority: low | medium | high | urgent
         priority: v.union(

@@ -14,7 +14,7 @@ export const ResendOTP = Email({
             },
         };
         const alphabet = "0123456789";
-        const length = 8;
+        const length = 6;
         return generateRandomString(random, alphabet, length);
     },
 
