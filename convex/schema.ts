@@ -100,4 +100,27 @@ export default defineSchema({
         .index("by_user_list", ["userId", "listId"])
         .index("by_user_due", ["userId", "dueAt"])
         .index("by_client_id", ["clientId"]),
+
+    // User-created tags for organizing reminders
+    tags: defineTable({
+        userId: v.id("users"),
+        name: v.string(),
+        color: v.optional(v.string()), // Hex code
+        isDeleted: v.optional(v.boolean()), // Soft delete for sync
+        createdAt: v.number(),
+        updatedAt: v.number(),
+    })
+        .index("by_user", ["userId"])
+        .index("by_user_active", ["userId", "isDeleted"])
+        .index("by_user_name", ["userId", "name"]),
+
+    // Junction table: many-to-many relationship between reminders and tags
+    reminderTags: defineTable({
+        reminderId: v.id("reminders"),
+        tagId: v.id("tags"),
+        createdAt: v.number(),
+    })
+        .index("by_reminder", ["reminderId"])
+        .index("by_tag", ["tagId"])
+        .index("by_reminder_tag", ["reminderId", "tagId"]),
 });

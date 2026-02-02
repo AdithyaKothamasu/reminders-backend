@@ -95,16 +95,43 @@ export const deleteReminder = mutation({
     },
 });
 
+// Helper function to fetch tags for a reminder
+async function getTagsForReminder(ctx: { db: any }, reminderId: any) {
+    const associations = await ctx.db
+        .query("reminderTags")
+        .withIndex("by_reminder", (q: any) => q.eq("reminderId", reminderId))
+        .collect();
+
+    const tags = await Promise.all(
+        associations.map(async (assoc: any) => {
+            const tag = await ctx.db.get(assoc.tagId);
+            return tag && !tag.isDeleted ? tag : null;
+        })
+    );
+
+    return tags.filter((tag: any) => tag !== null);
+}
+
 export const getByUser = query({
     args: {},
     handler: async (ctx) => {
         const userId = await auth.getUserId(ctx);
         if (!userId) return [];
 
-        return await ctx.db
+        const reminders = await ctx.db
             .query("reminders")
             .withIndex("by_user_active", (q) => q.eq("userId", userId).eq("isDeleted", false))
             .collect();
+
+        // Fetch tags for each reminder
+        const remindersWithTags = await Promise.all(
+            reminders.map(async (reminder) => ({
+                ...reminder,
+                tags: await getTagsForReminder(ctx, reminder._id),
+            }))
+        );
+
+        return remindersWithTags;
     },
 });
 
@@ -116,7 +143,11 @@ export const getById = query({
 
         const reminder = await ctx.db.get(args.id);
         if (!reminder || reminder.userId !== userId) return null;
-        return reminder;
+
+        // Include tags
+        const tags = await getTagsForReminder(ctx, reminder._id);
+
+        return { ...reminder, tags };
     },
 });
 
