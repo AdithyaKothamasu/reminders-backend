@@ -87,6 +87,7 @@ export default defineSchema({
         // Status
         isCompleted: v.boolean(),
         completedAt: v.optional(v.number()),
+        isAlarm: v.optional(v.boolean()),    // Whether to play alarm sound
 
         // Offline sync
         clientId: v.string(),                  // Client-generated UUID
@@ -123,4 +124,17 @@ export default defineSchema({
         .index("by_reminder", ["reminderId"])
         .index("by_tag", ["tagId"])
         .index("by_reminder_tag", ["reminderId", "tagId"]),
+
+    // Subtasks: lightweight sub-items within reminders
+    subtasks: defineTable({
+        reminderId: v.id("reminders"),       // Parent reminder
+        title: v.string(),                    // Subtask title
+        isCompleted: v.boolean(),             // Completion status
+        completedAt: v.optional(v.number()),  // When completed
+        sortOrder: v.number(),                // For ordering subtasks
+        createdAt: v.number(),
+        updatedAt: v.number(),
+    })
+        .index("by_reminder", ["reminderId"])
+        .index("by_reminder_order", ["reminderId", "sortOrder"]),
 });

@@ -24,8 +24,17 @@ const reminderFields = {
     isDeleted: v.optional(v.boolean()),
 };
 
+// Subtask input validator for atomic creation
+const subtaskInputValidator = v.object({
+    title: v.string(),
+    isCompleted: v.optional(v.boolean()),
+});
+
 export const create = mutation({
-    args: { ...reminderFields },
+    args: {
+        ...reminderFields,
+        subtasks: v.optional(v.array(subtaskInputValidator)),
+    },
     handler: async (ctx, args) => {
         const userId = await auth.getUserId(ctx);
         if (!userId) throw new Error("Unauthorized");
@@ -41,12 +50,27 @@ export const create = mutation({
             return existing._id;
         }
 
+        const { subtasks, ...reminderData } = args;
         const id = await ctx.db.insert("reminders", {
-            ...args,
+            ...reminderData,
             userId,
             isDeleted: false,
             createdAt: Date.now(),
         });
+
+        // Create subtasks atomically in the same transaction
+        if (subtasks && subtasks.length > 0) {
+            for (let i = 0; i < subtasks.length; i++) {
+                await ctx.db.insert("subtasks", {
+                    reminderId: id,
+                    title: subtasks[i].title,
+                    isCompleted: subtasks[i].isCompleted ?? false,
+                    sortOrder: i,
+                    createdAt: Date.now(),
+                    updatedAt: Date.now(),
+                });
+            }
+        }
 
         return id;
     },
@@ -56,6 +80,7 @@ export const update = mutation({
     args: {
         id: v.id("reminders"),
         ...reminderFields,
+        subtasks: v.optional(v.array(subtaskInputValidator)),
     },
     handler: async (ctx, args) => {
         const userId = await auth.getUserId(ctx);
@@ -70,8 +95,32 @@ export const update = mutation({
             return existing._id;
         }
 
-        const { id, ...updates } = args;
+        const { id, subtasks, ...updates } = args;
         await ctx.db.patch(id, updates);
+
+        // Sync subtasks if provided (replace all existing subtasks)
+        if (subtasks !== undefined) {
+            // Delete existing subtasks
+            const existingSubtasks = await ctx.db
+                .query("subtasks")
+                .withIndex("by_reminder", (q) => q.eq("reminderId", id))
+                .collect();
+            for (const subtask of existingSubtasks) {
+                await ctx.db.delete(subtask._id);
+            }
+
+            // Create new subtasks
+            for (let i = 0; i < subtasks.length; i++) {
+                await ctx.db.insert("subtasks", {
+                    reminderId: id,
+                    title: subtasks[i].title,
+                    isCompleted: subtasks[i].isCompleted ?? false,
+                    sortOrder: i,
+                    createdAt: Date.now(),
+                    updatedAt: Date.now(),
+                });
+            }
+        }
 
         return id;
     },
@@ -87,7 +136,16 @@ export const deleteReminder = mutation({
         if (!existing) return;
         if (existing.userId !== userId) throw new Error("Unauthorized");
 
-        // Soft delete
+        // Delete all subtasks for this reminder
+        const subtasks = await ctx.db
+            .query("subtasks")
+            .withIndex("by_reminder", (q) => q.eq("reminderId", args.id))
+            .collect();
+        for (const subtask of subtasks) {
+            await ctx.db.delete(subtask._id);
+        }
+
+        // Soft delete the reminder
         await ctx.db.patch(args.id, {
             isDeleted: true,
             updatedAt: Date.now()
@@ -112,6 +170,27 @@ async function getTagsForReminder(ctx: { db: any }, reminderId: any) {
     return tags.filter((tag: any) => tag !== null);
 }
 
+// Helper function to get subtask counts for a reminder
+async function getSubtaskCounts(ctx: { db: any }, reminderId: any) {
+    const subtasks = await ctx.db
+        .query("subtasks")
+        .withIndex("by_reminder", (q: any) => q.eq("reminderId", reminderId))
+        .collect();
+
+    return {
+        total: subtasks.length,
+        completed: subtasks.filter((s: any) => s.isCompleted).length,
+    };
+}
+
+// Helper function to fetch subtasks for a reminder
+async function getSubtasksForReminder(ctx: { db: any }, reminderId: any) {
+    return await ctx.db
+        .query("subtasks")
+        .withIndex("by_reminder_order", (q: any) => q.eq("reminderId", reminderId))
+        .collect();
+}
+
 export const getByUser = query({
     args: {},
     handler: async (ctx) => {
@@ -123,11 +202,12 @@ export const getByUser = query({
             .withIndex("by_user_active", (q) => q.eq("userId", userId).eq("isDeleted", false))
             .collect();
 
-        // Fetch tags for each reminder
+        // Fetch tags and subtask counts for each reminder
         const remindersWithTags = await Promise.all(
             reminders.map(async (reminder) => ({
                 ...reminder,
                 tags: await getTagsForReminder(ctx, reminder._id),
+                subtaskCounts: await getSubtaskCounts(ctx, reminder._id),
             }))
         );
 
@@ -144,10 +224,11 @@ export const getById = query({
         const reminder = await ctx.db.get(args.id);
         if (!reminder || reminder.userId !== userId) return null;
 
-        // Include tags
+        // Include tags and subtasks
         const tags = await getTagsForReminder(ctx, reminder._id);
+        const subtasks = await getSubtasksForReminder(ctx, reminder._id);
 
-        return { ...reminder, tags };
+        return { ...reminder, tags, subtasks };
     },
 });
 

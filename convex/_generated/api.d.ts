@@ -14,6 +14,7 @@ import type * as http from "../http.js";
 import type * as lists from "../lists.js";
 import type * as recurrence from "../recurrence.js";
 import type * as reminders from "../reminders.js";
+import type * as subtasks from "../subtasks.js";
 import type * as tags from "../tags.js";
 
 import type {
@@ -29,6 +30,7 @@ declare const fullApi: ApiFromModules<{
   lists: typeof lists;
   recurrence: typeof recurrence;
   reminders: typeof reminders;
+  subtasks: typeof subtasks;
   tags: typeof tags;
 }>;
 
