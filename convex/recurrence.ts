@@ -1,4 +1,5 @@
-import { v, Infer } from "convex/values";
+import { v } from "convex/values";
+import type { Infer } from "convex/values";
 
 // Recurrence configuration validator (matches schema)
 export const recurrenceValidator = v.object({
@@ -193,7 +194,12 @@ function getNextDayOfWeek(date: Date, daysOfWeek: number[], weekInterval: number
     }
 
     // Move to next week (or N weeks for biweekly) and get first matching day
-    const daysUntilNextWeek = 7 - currentDay + sortedDays[0];
+    const firstSortedDay = sortedDays[0];
+    if (firstSortedDay === undefined) {
+        return addDays(date, 7 * weekInterval);
+    }
+
+    const daysUntilNextWeek = 7 - currentDay + firstSortedDay;
     const extraWeeks = (weekInterval - 1) * 7;
     return addDays(date, daysUntilNextWeek + extraWeeks);
 }

@@ -166,10 +166,10 @@ export const reorder = mutation({
         }
 
         // Update sort order for each subtask
-        for (let i = 0; i < args.subtaskIds.length; i++) {
-            const subtask = await ctx.db.get(args.subtaskIds[i]);
+        for (const [i, subtaskId] of args.subtaskIds.entries()) {
+            const subtask = await ctx.db.get(subtaskId);
             if (subtask && subtask.reminderId === args.reminderId) {
-                await ctx.db.patch(args.subtaskIds[i], {
+                await ctx.db.patch(subtaskId, {
                     sortOrder: i,
                     updatedAt: Date.now(),
                 });

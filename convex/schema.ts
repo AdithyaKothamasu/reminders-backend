@@ -22,6 +22,7 @@ export default defineSchema({
     reminders: defineTable({
         userId: v.id("users"),
         listId: v.optional(v.id("lists")),
+        tagIds: v.optional(v.array(v.id("tags"))),
 
         // Core fields
         title: v.string(),
@@ -105,25 +106,17 @@ export default defineSchema({
     // User-created tags for organizing reminders
     tags: defineTable({
         userId: v.id("users"),
+        clientId: v.string(), // Client-generated ID for idempotency
         name: v.string(),
         color: v.optional(v.string()), // Hex code
+        icon: v.optional(v.string()), // Icon identifier
         isDeleted: v.optional(v.boolean()), // Soft delete for sync
         createdAt: v.number(),
         updatedAt: v.number(),
     })
         .index("by_user", ["userId"])
         .index("by_user_active", ["userId", "isDeleted"])
-        .index("by_user_name", ["userId", "name"]),
-
-    // Junction table: many-to-many relationship between reminders and tags
-    reminderTags: defineTable({
-        reminderId: v.id("reminders"),
-        tagId: v.id("tags"),
-        createdAt: v.number(),
-    })
-        .index("by_reminder", ["reminderId"])
-        .index("by_tag", ["tagId"])
-        .index("by_reminder_tag", ["reminderId", "tagId"]),
+        .index("by_user_client_id", ["userId", "clientId"]),
 
     // Subtasks: lightweight sub-items within reminders
     subtasks: defineTable({

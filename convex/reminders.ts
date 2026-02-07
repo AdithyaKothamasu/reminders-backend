@@ -1,4 +1,5 @@
 import { mutation, query } from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
 import { v } from "convex/values";
 import { auth } from "./auth";
 import { recurrenceValidator, calculateNextOccurrence, isRecurrenceComplete } from "./recurrence";
@@ -8,6 +9,7 @@ const reminderFields = {
     title: v.string(),
     notes: v.optional(v.string()),
     listId: v.optional(v.id("lists")),
+    tagIds: v.optional(v.array(v.id("tags"))),
     dueAt: v.optional(v.number()),
     timezone: v.string(), // e.g. "Asia/Kolkata"
     recurrence: v.optional(recurrenceValidator),
@@ -30,6 +32,38 @@ const subtaskInputValidator = v.object({
     isCompleted: v.optional(v.boolean()),
 });
 
+function dedupeTagIds(tagIds: Id<"tags">[]): Id<"tags">[] {
+    const seen = new Set<string>();
+    const unique: Id<"tags">[] = [];
+
+    for (const tagId of tagIds) {
+        const key = tagId.toString();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        unique.push(tagId);
+    }
+
+    return unique;
+}
+
+async function normalizeAndValidateTagIds(
+    ctx: { db: any },
+    userId: Id<"users">,
+    tagIds: Id<"tags">[] | undefined
+) {
+    if (tagIds === undefined) return undefined;
+
+    const uniqueTagIds = dedupeTagIds(tagIds);
+    for (const tagId of uniqueTagIds) {
+        const tag = await ctx.db.get(tagId);
+        if (!tag || tag.userId !== userId || tag.isDeleted) {
+            throw new Error(`Tag ${tagId} not found`);
+        }
+    }
+
+    return uniqueTagIds;
+}
+
 export const create = mutation({
     args: {
         ...reminderFields,
@@ -50,9 +84,12 @@ export const create = mutation({
             return existing._id;
         }
 
-        const { subtasks, ...reminderData } = args;
+        const { subtasks, tagIds, ...reminderData } = args;
+        const normalizedTagIds = await normalizeAndValidateTagIds(ctx, userId, tagIds);
+
         const id = await ctx.db.insert("reminders", {
             ...reminderData,
+            ...(normalizedTagIds !== undefined ? { tagIds: normalizedTagIds } : {}),
             userId,
             isDeleted: false,
             createdAt: Date.now(),
@@ -60,11 +97,11 @@ export const create = mutation({
 
         // Create subtasks atomically in the same transaction
         if (subtasks && subtasks.length > 0) {
-            for (let i = 0; i < subtasks.length; i++) {
+            for (const [i, subtask] of subtasks.entries()) {
                 await ctx.db.insert("subtasks", {
                     reminderId: id,
-                    title: subtasks[i].title,
-                    isCompleted: subtasks[i].isCompleted ?? false,
+                    title: subtask.title,
+                    isCompleted: subtask.isCompleted ?? false,
                     sortOrder: i,
                     createdAt: Date.now(),
                     updatedAt: Date.now(),
@@ -95,8 +132,12 @@ export const update = mutation({
             return existing._id;
         }
 
-        const { id, subtasks, ...updates } = args;
-        await ctx.db.patch(id, updates);
+        const normalizedTagIds = await normalizeAndValidateTagIds(ctx, userId, args.tagIds);
+        const { id, subtasks, tagIds, ...updates } = args;
+        await ctx.db.patch(id, {
+            ...updates,
+            ...(tagIds !== undefined ? { tagIds: normalizedTagIds } : {}),
+        });
 
         // Sync subtasks if provided (replace all existing subtasks)
         if (subtasks !== undefined) {
@@ -110,11 +151,11 @@ export const update = mutation({
             }
 
             // Create new subtasks
-            for (let i = 0; i < subtasks.length; i++) {
+            for (const [i, subtask] of subtasks.entries()) {
                 await ctx.db.insert("subtasks", {
                     reminderId: id,
-                    title: subtasks[i].title,
-                    isCompleted: subtasks[i].isCompleted ?? false,
+                    title: subtask.title,
+                    isCompleted: subtask.isCompleted ?? false,
                     sortOrder: i,
                     createdAt: Date.now(),
                     updatedAt: Date.now(),
@@ -154,20 +195,15 @@ export const deleteReminder = mutation({
 });
 
 // Helper function to fetch tags for a reminder
-async function getTagsForReminder(ctx: { db: any }, reminderId: any) {
-    const associations = await ctx.db
-        .query("reminderTags")
-        .withIndex("by_reminder", (q: any) => q.eq("reminderId", reminderId))
-        .collect();
+async function getTagsForReminder(
+    ctx: { db: any },
+    reminder: { tagIds?: Id<"tags">[]; userId: Id<"users"> }
+) {
+    const tagIds = reminder.tagIds ?? [];
+    if (tagIds.length === 0) return [];
 
-    const tags = await Promise.all(
-        associations.map(async (assoc: any) => {
-            const tag = await ctx.db.get(assoc.tagId);
-            return tag && !tag.isDeleted ? tag : null;
-        })
-    );
-
-    return tags.filter((tag: any) => tag !== null);
+    const tags = await Promise.all(tagIds.map((tagId) => ctx.db.get(tagId)));
+    return tags.filter((tag) => tag !== null && tag.userId === reminder.userId && !tag.isDeleted);
 }
 
 // Helper function to get subtask counts for a reminder
@@ -206,7 +242,7 @@ export const getByUser = query({
         const remindersWithTags = await Promise.all(
             reminders.map(async (reminder) => ({
                 ...reminder,
-                tags: await getTagsForReminder(ctx, reminder._id),
+                tags: await getTagsForReminder(ctx, reminder),
                 subtaskCounts: await getSubtaskCounts(ctx, reminder._id),
             }))
         );
@@ -225,7 +261,7 @@ export const getById = query({
         if (!reminder || reminder.userId !== userId) return null;
 
         // Include tags and subtasks
-        const tags = await getTagsForReminder(ctx, reminder._id);
+        const tags = await getTagsForReminder(ctx, reminder);
         const subtasks = await getSubtasksForReminder(ctx, reminder._id);
 
         return { ...reminder, tags, subtasks };

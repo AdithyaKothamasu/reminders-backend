@@ -1,112 +1,60 @@
-import { mutation, query } from "./_generated/server";
+import { internalMutation, mutation, query } from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
 import { v } from "convex/values";
 import { auth } from "./auth";
 
-// ============================================
-// Tag CRUD Operations
-// ============================================
+function withClientIdFallback<T extends { _id: Id<"tags">; clientId?: string }>(tag: T) {
+    return {
+        ...tag,
+        clientId: tag.clientId ?? tag._id.toString(),
+    };
+}
 
-export const create = mutation({
-    args: {
-        name: v.string(),
-        color: v.optional(v.string()),
-    },
-    handler: async (ctx, args) => {
-        const userId = await auth.getUserId(ctx);
-        if (!userId) throw new Error("Unauthorized");
+async function requireUserId(ctx: any): Promise<Id<"users">> {
+    const userId = await auth.getUserId(ctx);
+    if (!userId) throw new Error("Unauthorized");
+    return userId;
+}
 
-        // Check if tag with same name already exists for this user
-        const existing = await ctx.db
-            .query("tags")
-            .withIndex("by_user_name", (q) => q.eq("userId", userId).eq("name", args.name))
-            .first();
+async function getOwnedReminderOrThrow(
+    ctx: any,
+    reminderId: Id<"reminders">,
+    userId: Id<"users">
+) {
+    const reminder = await ctx.db.get(reminderId);
+    if (!reminder || reminder.userId !== userId) {
+        throw new Error("Reminder not found");
+    }
+    return reminder;
+}
 
-        if (existing && !existing.isDeleted) {
-            throw new Error("A tag with this name already exists");
-        }
+async function getOwnedActiveTagOrThrow(ctx: any, tagId: Id<"tags">, userId: Id<"users">) {
+    const tag = await ctx.db.get(tagId);
+    if (!tag || tag.userId !== userId || tag.isDeleted) {
+        throw new Error("Tag not found");
+    }
+    return tag;
+}
 
-        // If soft-deleted tag exists with same name, restore it
-        if (existing && existing.isDeleted) {
-            await ctx.db.patch(existing._id, {
-                isDeleted: false,
-                color: args.color,
-                updatedAt: Date.now(),
-            });
-            return existing._id;
-        }
+function dedupeTagIds(tagIds: Id<"tags">[]): Id<"tags">[] {
+    const seen = new Set<string>();
+    const unique: Id<"tags">[] = [];
 
-        const id = await ctx.db.insert("tags", {
-            userId,
-            name: args.name,
-            color: args.color,
-            isDeleted: false,
-            createdAt: Date.now(),
-            updatedAt: Date.now(),
-        });
-        return id;
-    },
-});
+    for (const tagId of tagIds) {
+        const key = tagId.toString();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        unique.push(tagId);
+    }
 
-export const update = mutation({
-    args: {
-        id: v.id("tags"),
-        name: v.string(),
-        color: v.optional(v.string()),
-    },
-    handler: async (ctx, args) => {
-        const userId = await auth.getUserId(ctx);
-        if (!userId) throw new Error("Unauthorized");
+    return unique;
+}
 
-        const tag = await ctx.db.get(args.id);
-        if (!tag || tag.userId !== userId) throw new Error("Unauthorized");
-
-        // Check if another tag with the new name exists
-        if (args.name !== tag.name) {
-            const existing = await ctx.db
-                .query("tags")
-                .withIndex("by_user_name", (q) => q.eq("userId", userId).eq("name", args.name))
-                .first();
-
-            if (existing && !existing.isDeleted) {
-                throw new Error("A tag with this name already exists");
-            }
-        }
-
-        await ctx.db.patch(args.id, {
-            name: args.name,
-            color: args.color,
-            updatedAt: Date.now(),
-        });
-        return args.id;
-    },
-});
-
-export const deleteTag = mutation({
-    args: { id: v.id("tags") },
-    handler: async (ctx, args) => {
-        const userId = await auth.getUserId(ctx);
-        if (!userId) throw new Error("Unauthorized");
-
-        const tag = await ctx.db.get(args.id);
-        if (!tag || tag.userId !== userId) throw new Error("Unauthorized");
-
-        // Soft delete the tag
-        await ctx.db.patch(args.id, {
-            isDeleted: true,
-            updatedAt: Date.now(),
-        });
-
-        // Remove all reminder-tag associations for this tag
-        const associations = await ctx.db
-            .query("reminderTags")
-            .withIndex("by_tag", (q) => q.eq("tagId", args.id))
-            .collect();
-
-        for (const assoc of associations) {
-            await ctx.db.delete(assoc._id);
-        }
-    },
-});
+async function validateTagOwnership(ctx: any, userId: Id<"users">, tagIds: Id<"tags">[]) {
+    for (const tagId of tagIds) {
+        await getOwnedActiveTagOrThrow(ctx, tagId, userId);
+    }
+}
 
 export const getByUser = query({
     args: {},
@@ -114,10 +62,12 @@ export const getByUser = query({
         const userId = await auth.getUserId(ctx);
         if (!userId) return [];
 
-        return await ctx.db
+        const tags = await ctx.db
             .query("tags")
-            .withIndex("by_user_active", (q) => q.eq("userId", userId).eq("isDeleted", false))
+            .withIndex("by_user", (q) => q.eq("userId", userId))
             .collect();
+
+        return tags.filter((tag) => !tag.isDeleted).map(withClientIdFallback);
     },
 });
 
@@ -128,14 +78,116 @@ export const getById = query({
         if (!userId) return null;
 
         const tag = await ctx.db.get(args.id);
-        if (!tag || tag.userId !== userId) return null;
-        return tag;
+        if (!tag || tag.userId !== userId || tag.isDeleted) return null;
+        return withClientIdFallback(tag);
     },
 });
 
-// ============================================
-// Reminder-Tag Association Functions
-// ============================================
+export const create = mutation({
+    args: {
+        clientId: v.string(),
+        name: v.string(),
+        color: v.optional(v.string()),
+        icon: v.optional(v.string()),
+        updatedAt: v.number(),
+    },
+    handler: async (ctx, args) => {
+        const userId = await requireUserId(ctx);
+
+        const existing = await ctx.db
+            .query("tags")
+            .withIndex("by_user_client_id", (q) =>
+                q.eq("userId", userId).eq("clientId", args.clientId)
+            )
+            .first();
+
+        if (existing) {
+            return existing._id;
+        }
+
+        const id = await ctx.db.insert("tags", {
+            userId,
+            clientId: args.clientId,
+            name: args.name,
+            color: args.color,
+            icon: args.icon,
+            isDeleted: false,
+            createdAt: Date.now(),
+            updatedAt: args.updatedAt,
+        });
+
+        return id;
+    },
+});
+
+export const update = mutation({
+    args: {
+        id: v.id("tags"),
+        name: v.optional(v.string()),
+        color: v.optional(v.string()),
+        icon: v.optional(v.string()),
+        updatedAt: v.number(),
+    },
+    handler: async (ctx, args) => {
+        const userId = await requireUserId(ctx);
+
+        const tag = await ctx.db.get(args.id);
+        if (!tag || tag.userId !== userId) throw new Error("Tag not found");
+
+        if (args.updatedAt <= tag.updatedAt) {
+            return tag._id;
+        }
+
+        const patch: {
+            name?: string;
+            color?: string;
+            icon?: string;
+            updatedAt: number;
+        } = {
+            updatedAt: args.updatedAt,
+        };
+
+        if (args.name !== undefined) patch.name = args.name;
+        if (args.color !== undefined) patch.color = args.color;
+        if (args.icon !== undefined) patch.icon = args.icon;
+
+        await ctx.db.patch(args.id, patch);
+        return args.id;
+    },
+});
+
+export const deleteTag = mutation({
+    args: { id: v.id("tags") },
+    handler: async (ctx, args) => {
+        const userId = await requireUserId(ctx);
+
+        const tag = await ctx.db.get(args.id);
+        if (!tag || tag.userId !== userId) throw new Error("Tag not found");
+
+        const now = Date.now();
+        await ctx.db.patch(args.id, {
+            isDeleted: true,
+            updatedAt: now,
+        });
+
+        // Keep reminders clean by removing deleted tag ids.
+        const reminders = await ctx.db
+            .query("reminders")
+            .withIndex("by_user", (q) => q.eq("userId", userId))
+            .collect();
+
+        for (const reminder of reminders) {
+            const currentTagIds: Id<"tags">[] = reminder.tagIds ?? [];
+            const hasTag = currentTagIds.some((tagId) => tagId === args.id);
+            if (!hasTag) continue;
+
+            await ctx.db.patch(reminder._id, {
+                tagIds: currentTagIds.filter((tagId) => tagId !== args.id),
+                updatedAt: now,
+            });
+        }
+    },
+});
 
 export const addToReminder = mutation({
     args: {
@@ -143,39 +195,22 @@ export const addToReminder = mutation({
         tagId: v.id("tags"),
     },
     handler: async (ctx, args) => {
-        const userId = await auth.getUserId(ctx);
-        if (!userId) throw new Error("Unauthorized");
+        const userId = await requireUserId(ctx);
 
-        // Verify reminder ownership
-        const reminder = await ctx.db.get(args.reminderId);
-        if (!reminder || reminder.userId !== userId) {
-            throw new Error("Reminder not found");
+        const reminder = await getOwnedReminderOrThrow(ctx, args.reminderId, userId);
+        await getOwnedActiveTagOrThrow(ctx, args.tagId, userId);
+
+        const currentTagIds: Id<"tags">[] = reminder.tagIds ?? [];
+        if (currentTagIds.some((tagId) => tagId === args.tagId)) {
+            return args.reminderId;
         }
 
-        // Verify tag ownership
-        const tag = await ctx.db.get(args.tagId);
-        if (!tag || tag.userId !== userId || tag.isDeleted) {
-            throw new Error("Tag not found");
-        }
-
-        // Check if association already exists
-        const existing = await ctx.db
-            .query("reminderTags")
-            .withIndex("by_reminder_tag", (q) =>
-                q.eq("reminderId", args.reminderId).eq("tagId", args.tagId)
-            )
-            .first();
-
-        if (existing) {
-            return existing._id; // Already associated
-        }
-
-        const id = await ctx.db.insert("reminderTags", {
-            reminderId: args.reminderId,
-            tagId: args.tagId,
-            createdAt: Date.now(),
+        await ctx.db.patch(args.reminderId, {
+            tagIds: [...currentTagIds, args.tagId],
+            updatedAt: Date.now(),
         });
-        return id;
+
+        return args.reminderId;
     },
 });
 
@@ -185,26 +220,44 @@ export const removeFromReminder = mutation({
         tagId: v.id("tags"),
     },
     handler: async (ctx, args) => {
-        const userId = await auth.getUserId(ctx);
-        if (!userId) throw new Error("Unauthorized");
+        const userId = await requireUserId(ctx);
 
-        // Verify reminder ownership
-        const reminder = await ctx.db.get(args.reminderId);
-        if (!reminder || reminder.userId !== userId) {
-            throw new Error("Reminder not found");
+        const reminder = await getOwnedReminderOrThrow(ctx, args.reminderId, userId);
+        const currentTagIds: Id<"tags">[] = reminder.tagIds ?? [];
+        const nextTagIds = currentTagIds.filter((tagId) => tagId !== args.tagId);
+
+        if (nextTagIds.length === currentTagIds.length) {
+            return args.reminderId;
         }
 
-        // Find and delete the association
-        const association = await ctx.db
-            .query("reminderTags")
-            .withIndex("by_reminder_tag", (q) =>
-                q.eq("reminderId", args.reminderId).eq("tagId", args.tagId)
-            )
-            .first();
+        await ctx.db.patch(args.reminderId, {
+            tagIds: nextTagIds,
+            updatedAt: Date.now(),
+        });
 
-        if (association) {
-            await ctx.db.delete(association._id);
-        }
+        return args.reminderId;
+    },
+});
+
+export const setTagsForReminder = mutation({
+    args: {
+        reminderId: v.id("reminders"),
+        tagIds: v.array(v.id("tags")),
+    },
+    handler: async (ctx, args) => {
+        const userId = await requireUserId(ctx);
+
+        await getOwnedReminderOrThrow(ctx, args.reminderId, userId);
+
+        const nextTagIds = dedupeTagIds(args.tagIds);
+        await validateTagOwnership(ctx, userId, nextTagIds);
+
+        await ctx.db.patch(args.reminderId, {
+            tagIds: nextTagIds,
+            updatedAt: Date.now(),
+        });
+
+        return args.reminderId;
     },
 });
 
@@ -214,27 +267,20 @@ export const getByReminder = query({
         const userId = await auth.getUserId(ctx);
         if (!userId) return [];
 
-        // Verify reminder ownership
         const reminder = await ctx.db.get(args.reminderId);
         if (!reminder || reminder.userId !== userId) {
             return [];
         }
 
-        // Get all tag associations for this reminder
-        const associations = await ctx.db
-            .query("reminderTags")
-            .withIndex("by_reminder", (q) => q.eq("reminderId", args.reminderId))
-            .collect();
+        const tagIds = reminder.tagIds ?? [];
+        if (tagIds.length === 0) return [];
 
-        // Fetch the actual tags
-        const tags = await Promise.all(
-            associations.map(async (assoc) => {
-                const tag = await ctx.db.get(assoc.tagId);
-                return tag && !tag.isDeleted ? tag : null;
-            })
+        const tags = await Promise.all(tagIds.map((tagId) => ctx.db.get(tagId)));
+        const visibleTags = tags.filter(
+            (tag): tag is NonNullable<typeof tag> =>
+                tag !== null && tag.userId === userId && !tag.isDeleted
         );
-
-        return tags.filter((tag) => tag !== null);
+        return visibleTags.map(withClientIdFallback);
     },
 });
 
@@ -244,82 +290,63 @@ export const getRemindersWithTag = query({
         const userId = await auth.getUserId(ctx);
         if (!userId) return [];
 
-        // Verify tag ownership
         const tag = await ctx.db.get(args.tagId);
-        if (!tag || tag.userId !== userId) {
+        if (!tag || tag.userId !== userId || tag.isDeleted) {
             return [];
         }
 
-        // Get all reminder associations for this tag
-        const associations = await ctx.db
-            .query("reminderTags")
-            .withIndex("by_tag", (q) => q.eq("tagId", args.tagId))
+        const reminders = await ctx.db
+            .query("reminders")
+            .withIndex("by_user_active", (q) => q.eq("userId", userId).eq("isDeleted", false))
             .collect();
 
-        // Fetch the actual reminders
-        const reminders = await Promise.all(
-            associations.map(async (assoc) => {
-                const reminder = await ctx.db.get(assoc.reminderId);
-                return reminder && !reminder.isDeleted ? reminder : null;
-            })
+        return reminders.filter((reminder) =>
+            (reminder.tagIds ?? []).some((tagId) => tagId === args.tagId)
         );
-
-        return reminders.filter((reminder) => reminder !== null);
     },
 });
 
-// ============================================
-// Bulk Operations
-// ============================================
+export const backfillClientIds = mutation({
+    args: {},
+    handler: async (ctx) => {
+        const userId = await requireUserId(ctx);
 
-export const setTagsForReminder = mutation({
-    args: {
-        reminderId: v.id("reminders"),
-        tagIds: v.array(v.id("tags")),
-    },
-    handler: async (ctx, args) => {
-        const userId = await auth.getUserId(ctx);
-        if (!userId) throw new Error("Unauthorized");
-
-        // Verify reminder ownership
-        const reminder = await ctx.db.get(args.reminderId);
-        if (!reminder || reminder.userId !== userId) {
-            throw new Error("Reminder not found");
-        }
-
-        // Verify all tags belong to user
-        for (const tagId of args.tagIds) {
-            const tag = await ctx.db.get(tagId);
-            if (!tag || tag.userId !== userId || tag.isDeleted) {
-                throw new Error(`Tag ${tagId} not found`);
-            }
-        }
-
-        // Get existing associations
-        const existingAssocs = await ctx.db
-            .query("reminderTags")
-            .withIndex("by_reminder", (q) => q.eq("reminderId", args.reminderId))
+        const tags = await ctx.db
+            .query("tags")
+            .withIndex("by_user", (q) => q.eq("userId", userId))
             .collect();
 
-        const existingTagIds = new Set(existingAssocs.map((a) => a.tagId.toString()));
-        const newTagIds = new Set(args.tagIds.map((id) => id.toString()));
+        let migrated = 0;
+        for (const tag of tags) {
+            if (tag.clientId) continue;
+            migrated += 1;
 
-        // Remove tags that are no longer in the list
-        for (const assoc of existingAssocs) {
-            if (!newTagIds.has(assoc.tagId.toString())) {
-                await ctx.db.delete(assoc._id);
-            }
+            await ctx.db.patch(tag._id, {
+                clientId: tag._id.toString(),
+                updatedAt: Date.now(),
+            });
         }
 
-        // Add new tags
-        for (const tagId of args.tagIds) {
-            if (!existingTagIds.has(tagId.toString())) {
-                await ctx.db.insert("reminderTags", {
-                    reminderId: args.reminderId,
-                    tagId,
-                    createdAt: Date.now(),
-                });
-            }
+        return { migrated, total: tags.length };
+    },
+});
+
+export const backfillClientIdsInternal = internalMutation({
+    args: {},
+    handler: async (ctx) => {
+        const tags = await ctx.db.query("tags").collect();
+
+        let migrated = 0;
+        for (const tag of tags) {
+            if (tag.clientId) continue;
+            migrated += 1;
+
+            await ctx.db.patch(tag._id, {
+                clientId: tag._id.toString(),
+                updatedAt: Date.now(),
+            });
         }
+
+        return { migrated, total: tags.length };
     },
 });
