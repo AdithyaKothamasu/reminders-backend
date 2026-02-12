@@ -48,6 +48,7 @@ export default defineSchema({
             // For custom patterns
             interval: v.optional(v.number()),           // Every N...
             intervalUnit: v.optional(v.union(
+                v.literal("hour"),
                 v.literal("day"),
                 v.literal("week"),
                 v.literal("month"),
@@ -59,7 +60,11 @@ export default defineSchema({
 
             // Monthly options
             dayOfMonth: v.optional(v.number()),          // 1-31, or -1 for last day
+            daysOfMonth: v.optional(v.array(v.number())), // Multiple specific days (1-31)
             weekOfMonth: v.optional(v.number()),         // 1-5, or -1 for last
+
+            // Yearly options
+            monthsOfYear: v.optional(v.array(v.number())), // Months 1-12
 
             // End conditions
             endType: v.union(

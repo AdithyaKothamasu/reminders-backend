@@ -14,6 +14,7 @@ export const recurrenceValidator = v.object({
     ),
     interval: v.optional(v.number()),
     intervalUnit: v.optional(v.union(
+        v.literal("hour"),
         v.literal("day"),
         v.literal("week"),
         v.literal("month"),
@@ -21,7 +22,9 @@ export const recurrenceValidator = v.object({
     )),
     daysOfWeek: v.optional(v.array(v.number())),
     dayOfMonth: v.optional(v.number()),
+    daysOfMonth: v.optional(v.array(v.number())),
     weekOfMonth: v.optional(v.number()),
+    monthsOfYear: v.optional(v.array(v.number())),
     endType: v.union(
         v.literal("never"),
         v.literal("date"),
@@ -228,19 +231,117 @@ function calculateCustomInterval(date: Date, config: RecurrenceConfig): Date {
     const result = new Date(date);
 
     switch (unit) {
+        case "hour":
+            result.setHours(result.getHours() + interval);
+            break;
         case "day":
             result.setDate(result.getDate() + interval);
             break;
         case "week":
+            // If specific days of week are selected, find the next matching day
+            if (config.daysOfWeek && config.daysOfWeek.length > 0) {
+                return getNextDayOfWeek(date, config.daysOfWeek, interval);
+            }
             result.setDate(result.getDate() + interval * 7);
             break;
         case "month":
+            // If multiple days of month are specified, find the next one
+            if (config.daysOfMonth && config.daysOfMonth.length > 0) {
+                return getNextDaysOfMonth(date, config.daysOfMonth, interval);
+            }
+            // If weekOfMonth + dayOfMonth ("on the Nth weekday") mode
+            if (config.weekOfMonth !== undefined && config.dayOfMonth !== undefined) {
+                return getNextWeekOfMonth(date, config.weekOfMonth, config.dayOfMonth, interval);
+            }
             result.setMonth(result.getMonth() + interval);
             break;
         case "year":
+            // If specific months are selected, find the next matching month
+            if (config.monthsOfYear && config.monthsOfYear.length > 0) {
+                return getNextMonthsOfYear(date, config.monthsOfYear, interval);
+            }
             result.setFullYear(result.getFullYear() + interval);
             break;
     }
 
+    return result;
+}
+
+/**
+ * For monthly custom with multiple specific days (daysOfMonth array).
+ * Finds the next day in the list after the current date.
+ */
+function getNextDaysOfMonth(date: Date, daysOfMonth: number[], monthInterval: number): Date {
+    const sorted = [...daysOfMonth].sort((a, b) => a - b);
+    const currentDay = date.getDate();
+
+    // Look for the next day in the current month
+    for (const day of sorted) {
+        if (day > currentDay) {
+            const result = new Date(date);
+            const daysInMonth = new Date(result.getFullYear(), result.getMonth() + 1, 0).getDate();
+            result.setDate(Math.min(day, daysInMonth));
+            return result;
+        }
+    }
+
+    // No more days this month, go to next interval month and use the first day
+    const result = new Date(date);
+    result.setMonth(result.getMonth() + monthInterval);
+    const daysInMonth = new Date(result.getFullYear(), result.getMonth() + 1, 0).getDate();
+    result.setDate(Math.min(sorted[0]!, daysInMonth));
+    return result;
+}
+
+/**
+ * For monthly custom "on the Nth weekday" mode.
+ * weekOfMonth: 1-5 or -1 for last. dayOfMonth is repurposed as day-of-week (0-6).
+ */
+function getNextWeekOfMonth(date: Date, weekOfMonth: number, dayOfWeek: number, monthInterval: number): Date {
+    const result = new Date(date);
+    result.setMonth(result.getMonth() + monthInterval);
+    result.setDate(1);
+
+    if (weekOfMonth === -1) {
+        // Last occurrence of the day in the month
+        const lastDay = new Date(result.getFullYear(), result.getMonth() + 1, 0).getDate();
+        result.setDate(lastDay);
+        while (result.getDay() !== dayOfWeek) {
+            result.setDate(result.getDate() - 1);
+        }
+    } else {
+        // Nth occurrence
+        while (result.getDay() !== dayOfWeek) {
+            result.setDate(result.getDate() + 1);
+        }
+        result.setDate(result.getDate() + (weekOfMonth - 1) * 7);
+    }
+
+    // Preserve time from original date
+    result.setHours(date.getHours(), date.getMinutes(), date.getSeconds(), date.getMilliseconds());
+    return result;
+}
+
+/**
+ * For yearly custom with specific months (monthsOfYear array).
+ * Finds the next month in the list after the current month.
+ */
+function getNextMonthsOfYear(date: Date, monthsOfYear: number[], yearInterval: number): Date {
+    const sorted = [...monthsOfYear].sort((a, b) => a - b);
+    const currentMonth = date.getMonth() + 1; // 1-indexed
+
+    // Look for next month in the current year
+    for (const month of sorted) {
+        if (month > currentMonth) {
+            const result = new Date(date);
+            result.setMonth(month - 1); // 0-indexed
+            return result;
+        }
+    }
+
+    // No more months this year, go to next interval year and use the first month
+    const result = new Date(date);
+    result.setFullYear(result.getFullYear() + yearInterval);
+    result.setMonth(sorted[0]! - 1); // 0-indexed
     return result;
 }
